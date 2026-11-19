@@ -1,0 +1,32 @@
+{
+  "name": "eastgatedev",
+  "owner": {
+    "name": "eastgatedev",
+    "url": "https://github.com/eastgatedev"
+  },
+  "metadata": {
+    "description": "Claude Code plugins by eastgatedev",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "eastgate",
+      "source": "./",
+      "description": "Eastgate's skills for Claude Code: small, tested tools from a working developer-creator's daily setup.",
+      "version": "0.1.0",
+      "author": {
+        "name": "eastgatedev"
+      },
+      "license": "MIT",
+      "keywords": [
+        "codex",
+        "computer-use",
+        "hooks",
+        "macos",
+        "research",
+        "skills"
+      ],
+      "category": "productivity"
+    }
+  ]
+}

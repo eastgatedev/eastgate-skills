@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Stand-in for the codex CLI in the verified-research tests. Behaviour is set with FAKE_CODEX_MODE:
+ok (default) writes an answer; limit prints a usage-limit error; capacity prints a capacity error;
+exhausted makes app-server report the 5-hour window used up. model/list returns a fixed
+list, deliberately not in version order, with fam-2.2-sol as the default; nolist makes it fail. Records its argv in FAKE_CODEX_ARGS."""
+import json
+import os
+import sys
+
+mode = os.environ.get("FAKE_CODEX_MODE", "ok")
+args = sys.argv[1:]
+if os.environ.get("FAKE_CODEX_ARGS"):
+    with open(os.environ["FAKE_CODEX_ARGS"], "a") as f:
+        f.write(json.dumps({"argv": args, "cwd": os.getcwd()}) + "\n")
+
+if args[:1] == ["--version"]:
+    print("codex-cli 0.0.0-fake")
+elif args[:1] == ["app-server"]:
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg.get("id") == 1:
+            print(json.dumps({"id": 1, "result": {}}), flush=True)
+        elif msg.get("id") == 2 and msg.get("method") == "model/list":
+            if mode == "nolist":
+                print(json.dumps({"id": 2, "error": {"message": "no"}}), flush=True)
+                continue
+            # a notification in the same write as the reply, and an older astra (and a variant) listed first
+            print(json.dumps({"method": "note"}) + "\n" + json.dumps({"id": 2, "result": {"data": [
+                {"model": "fam-2-astra"}, {"model": "fam-2.2-astra-mini"},
+                {"model": "fam-2.2-sol", "isDefault": True}, {"model": "fam-2.2-astra"},
+                {"model": "fam-hidden-astra", "hidden": True}, {"model": "fam-2.1-sol"}]}}), flush=True)
+        elif msg.get("id") == 2:
+            used = 100 if mode == "exhausted" else 12
+            print(json.dumps({"id": 2, "result": {
+                "ordinaryUsageAllowed": mode != "exhausted",
+                "rateLimits": {"planType": "plus",
+                               "primary": {"usedPercent": used, "windowDurationMins": 300, "resetsAt": 1},
+                               "secondary": {"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 2}},
+                "rateLimitResetCredits": {"availableCount": 0}}}), flush=True)
+elif args[:1] == ["exec"]:
+    prompt = sys.stdin.read()
+    out = args[args.index("-o") + 1]
+    if mode == "limit":
+        print("ERROR: You've hit your usage limit. Upgrade or try again at 3:05 PM.")
+    elif mode == "capacity":
+        print("ERROR: Selected model is at capacity. Please try a different model.")
+    else:
+        open(out, "w").write("# Fake answer\n\nindependent=" + str("web sources only" in prompt) + "\n")
+        print("done")

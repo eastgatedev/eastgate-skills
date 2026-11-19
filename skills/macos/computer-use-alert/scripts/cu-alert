@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# cu-alert: tell the person at the Mac that Claude is driving the screen.
+#
+#   cu-alert start    show the frame + banner on every screen, play the start
+#                     sound and say the start line (if already showing: refresh only)
+#   cu-alert beat     refresh the idle timer without any sound (used by the hook)
+#   cu-alert stop     remove the frame, play the end sound, say the end line
+#                     (does nothing if no alert is showing)
+#   cu-alert status   print "on" or "off"
+#   cu-alert test     show it for 5 seconds, then stop
+#   cu-alert build    (re)compile the overlay
+#   cu-alert lang     print the language and voice that will be used
+#
+# Language: the banner and the spoken lines follow the Mac's first preferred language
+# (System Settings > General > Language & Region). Built in: en, zh-Hans, zh-Hant, ja, ko,
+# es, fr, de, pt, it, ms, id. Anything else falls back to English. The voice is the Mac's
+# voice for that language; if none is installed, the spoken lines fall back to English.
+#
+# Settings (environment variables, all optional):
+#   CU_ALERT_LANG        language code, overrides the system one (e.g. zh-Hans, zh-Hant, ja, en)
+#   CU_ALERT_TEXT        banner text            (default: the language's built-in line)
+#   CU_ALERT_SAY_START   spoken at start        (default: the language's built-in line; "" = silent)
+#   CU_ALERT_SAY_END     spoken at the end      (default: the language's built-in line; "" = silent)
+#   CU_ALERT_VOICE       `say -v` voice         (default: a voice for the language)
+#   CU_ALERT_SOUND_START sound file             (default: /System/Library/Sounds/Glass.aiff)
+#   CU_ALERT_SOUND_END   sound file             (default: /System/Library/Sounds/Hero.aiff)
+#   CU_ALERT_COLOR       frame colour, #RRGGBB  (default: #FF3B30)
+#   CU_ALERT_IDLE        seconds without a computer-use call before the frame removes itself (default: 180)
+#   CU_ALERT_MUTE=1      no sound and no voice
+#   CU_ALERT_DISABLE=1   do nothing at all
+
+set -u
+[ "$(uname -s)" = "Darwin" ] || exit 0
+[ "${CU_ALERT_DISABLE:-0}" = "1" ] && exit 0
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$HERE/banner.swift"
+STATE="${CU_ALERT_STATE_DIR:-$HOME/Library/Caches/claude-computer-use-alert}"
+BIN="$STATE/cu-banner"
+PIDF="$STATE/banner.pid"
+BEAT="$STATE/heartbeat"
+mkdir -p "$STATE"
+
+# ---- language (bash 3.2 compatible: no associative arrays) ----
+
+# Normalise a language tag (zh-Hans-MY, zh_TW, en-GB, ja) to one of the built-in codes.
+norm_lang() {
+  local l; l="$(printf '%s' "$1" | tr '[:upper:]_' '[:lower:]-')"
+  case "$l" in
+    zh-hant*|zh-tw*|zh-hk*|zh-mo*) echo zh-Hant ;;
+    zh*)                           echo zh-Hans ;;
+    en*|ja*|ko*|es*|fr*|de*|pt*|it*|ms*|id*) echo "${l%%-*}" ;;
+    *)                             echo en ;;
+  esac
+}
+
+system_lang() {
+  defaults read -g AppleLanguages 2>/dev/null | tr -d ' "(),' | sed -n '/./{p;q;}'
+}
+
+LANG_CODE="$(norm_lang "${CU_ALERT_LANG:-$(system_lang)}")"
+
+# strings <lang> -> three lines: banner, start, end
+strings_for() {
+  case "$1" in
+    zh-Hans) printf '%s\n' "Claude 正在使用电脑：请先不要动鼠标和键盘" "Claude 开始使用电脑" "Claude 用完电脑了" ;;
+    zh-Hant) printf '%s\n' "Claude 正在使用電腦：請先不要動滑鼠和鍵盤" "Claude 開始使用電腦" "Claude 用完電腦了" ;;
+    ja) printf '%s\n' "Claude がコンピューターを操作中：マウスとキーボードに触れないでください" "Claude がコンピューターの操作を始めます" "Claude の操作が終わりました" ;;
+    ko) printf '%s\n' "Claude가 컴퓨터를 사용 중입니다: 마우스와 키보드를 만지지 마세요" "Claude가 컴퓨터 사용을 시작합니다" "Claude가 컴퓨터 사용을 마쳤습니다" ;;
+    es) printf '%s\n' "Claude está usando el ordenador: no toques el ratón ni el teclado" "Claude está usando el ordenador" "Claude ha terminado con el ordenador" ;;
+    fr) printf '%s\n' "Claude utilise l’ordinateur : ne touchez ni la souris ni le clavier" "Claude utilise l’ordinateur" "Claude a fini d’utiliser l’ordinateur" ;;
+    de) printf '%s\n' "Claude bedient den Computer – bitte Maus und Tastatur nicht berühren" "Claude bedient jetzt den Computer" "Claude ist mit dem Computer fertig" ;;
+    pt) printf '%s\n' "O Claude está usando o computador: não toque no mouse nem no teclado" "O Claude começou a usar o computador" "O Claude terminou de usar o computador" ;;
+    it) printf '%s\n' "Claude sta usando il computer: non toccare mouse e tastiera" "Claude sta usando il computer" "Claude ha finito di usare il computer" ;;
+    ms) printf '%s\n' "Claude sedang menggunakan komputer: jangan sentuh tetikus atau papan kekunci" "Claude mula menggunakan komputer" "Claude sudah selesai menggunakan komputer" ;;
+    id) printf '%s\n' "Claude sedang memakai komputer: jangan sentuh mouse atau keyboard" "Claude mulai memakai komputer" "Claude selesai memakai komputer" ;;
+    *)  printf '%s\n' "Claude is using the computer — please do not touch the mouse or keyboard" "Claude is using the computer" "Claude is done with the computer" ;;
+  esac
+}
+
+# A `say` voice for a language: preferred names first, else the first voice whose locale matches.
+voice_for() {
+  local want prefer list name
+  case "$1" in
+    zh-Hans) want="zh_CN"; prefer="Tingting" ;;
+    zh-Hant) want="zh_TW zh_HK"; prefer="Meijia Sinji" ;;
+    en) want="en_US en_GB"; prefer="Samantha" ;;
+    ja) want="ja_JP"; prefer="Kyoko" ;;
+    ko) want="ko_KR"; prefer="Yuna" ;;
+    es) want="es_ES es_MX"; prefer="Monica" ;;
+    fr) want="fr_FR fr_CA"; prefer="Thomas" ;;
+    de) want="de_DE"; prefer="Anna" ;;
+    pt) want="pt_BR pt_PT"; prefer="Luciana" ;;
+    it) want="it_IT"; prefer="Alice" ;;
+    ms) want="ms_MY"; prefer="Amira" ;;
+    id) want="id_ID"; prefer="Damayanti" ;;
+    *)  want="en_US"; prefer="Samantha" ;;
+  esac
+  list="$(say -v '?' 2>/dev/null | awk '{for (i = 2; i <= NF; i++) if ($i ~ /^[a-z][a-z][a-z]?_[A-Z][A-Z]$/) {
+      n = $1; for (j = 2; j < i; j++) n = n " " $j; print $i "\t" n; break } }')"
+  for name in $prefer; do
+    printf '%s\n' "$list" | awk -F'\t' -v n="$name" -v w=" $want " 'index(w, " " $1 " ") && $2 == n {print $2; f=1; exit} END {exit !f}' && return 0
+  done
+  for loc in $want; do
+    name="$(printf '%s\n' "$list" | awk -F'\t' -v l="$loc" '$1 == l {print $2; exit}')"
+    [ -n "$name" ] && { echo "$name"; return 0; }
+  done
+  return 1
+}
+
+STRINGS="$(strings_for "$LANG_CODE")"
+DEF_TEXT="$(printf '%s\n' "$STRINGS" | sed -n 1p)"
+DEF_START="$(printf '%s\n' "$STRINGS" | sed -n 2p)"
+DEF_END="$(printf '%s\n' "$STRINGS" | sed -n 3p)"
+
+TEXT="${CU_ALERT_TEXT:-$DEF_TEXT}"
+SOUND_START="${CU_ALERT_SOUND_START:-/System/Library/Sounds/Glass.aiff}"
+SOUND_END="${CU_ALERT_SOUND_END:-/System/Library/Sounds/Hero.aiff}"
+COLOR="${CU_ALERT_COLOR:-#FF3B30}"
+IDLE="${CU_ALERT_IDLE:-180}"
+
+# Voice and spoken lines are resolved only when something is spoken (`say -v '?'` is slow-ish).
+resolve_voice() {
+  SAY_START="${CU_ALERT_SAY_START-$DEF_START}"
+  SAY_END="${CU_ALERT_SAY_END-$DEF_END}"
+  VOICE="${CU_ALERT_VOICE:-}"
+  [ -n "$VOICE" ] && return 0
+  if ! VOICE="$(voice_for "$LANG_CODE")"; then
+    # no voice for this language on this Mac: speak the English lines instead
+    local en; en="$(strings_for en)"
+    [ -z "${CU_ALERT_SAY_START+x}" ] && SAY_START="$(printf '%s\n' "$en" | sed -n 2p)"
+    [ -z "${CU_ALERT_SAY_END+x}" ] && SAY_END="$(printf '%s\n' "$en" | sed -n 3p)"
+    VOICE="$(voice_for en || true)"
+  fi
+}
+
+running() { [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; }
+
+build() {
+  if ! command -v swiftc >/dev/null 2>&1; then
+    echo "cu-alert: swiftc not found; install the Xcode Command Line Tools (xcode-select --install). Falling back to a notification." >&2
+    return 1
+  fi
+  swiftc -O "$SRC" -o "$BIN.tmp" 2>"$STATE/build.log" && mv "$BIN.tmp" "$BIN"
+}
+
+ensure_built() {
+  if [ ! -x "$BIN" ] || [ "$SRC" -nt "$BIN" ]; then build || return 1; fi
+}
+
+# Sound and voice run detached, so a hook never waits for them.
+announce() {  # $1 sound file, $2 start|end
+  [ "${CU_ALERT_MUTE:-0}" = "1" ] && return 0
+  (
+    resolve_voice
+    line="$SAY_START"; [ "$2" = end ] && line="$SAY_END"
+    afplay "$1" 2>/dev/null
+    if [ -n "$line" ]; then
+      if [ -n "$VOICE" ]; then say -v "$VOICE" "$line"; else say "$line"; fi
+    fi
+  ) >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+}
+
+start() {
+  touch "$BEAT"
+  running && return 0
+  if ensure_built; then
+    nohup "$BIN" "$TEXT" "$BEAT" "$IDLE" "$COLOR" >/dev/null 2>&1 &
+    echo $! > "$PIDF"
+    disown 2>/dev/null || true
+  else
+    osascript -e "display notification \"$TEXT\" with title \"Claude\"" >/dev/null 2>&1 || true
+    echo "notification" > "$PIDF.fallback"
+  fi
+  announce "$SOUND_START" start
+}
+
+stop() {
+  local was=0
+  if running; then kill "$(cat "$PIDF")" 2>/dev/null; was=1; fi
+  if [ -f "$PIDF.fallback" ]; then rm -f "$PIDF.fallback"; was=1; fi
+  rm -f "$PIDF" "$BEAT"
+  [ "$was" = "1" ] && announce "$SOUND_END" end
+  return 0
+}
+
+case "${1:-}" in
+  start)  start ;;
+  beat)   touch "$BEAT"; running || start ;;
+  stop)   stop ;;
+  status) running && echo on || echo off ;;
+  test)   start; sleep 5; stop ;;
+  build)  build && echo "built $BIN" ;;
+  lang)   resolve_voice; printf 'language: %s\nvoice:    %s\nbanner:   %s\nstart:    %s\nend:      %s\n' "$LANG_CODE" "${VOICE:-system default}" "$TEXT" "$SAY_START" "$SAY_END" ;;
+  *) sed -n '2,36p' "$0"; exit 2 ;;
+esac
+exit 0

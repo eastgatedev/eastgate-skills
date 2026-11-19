@@ -1,0 +1,32 @@
+{
+  "name": "eastgate",
+  "version": "0.1.0",
+  "description": "Eastgate's skills for Claude Code: small, tested tools from a working developer-creator's daily setup. A macOS alert while Claude drives your screen with computer use, verified research with an optional independent Codex pass, a second reading of your skills after every change to catch conflicting or stale instructions, and an opt-in English coach that corrects your English as you work and can read words aloud.",
+  "author": {
+    "name": "eastgatedev",
+    "url": "https://github.com/eastgatedev"
+  },
+  "homepage": "https://github.com/eastgatedev/eastgate-skills",
+  "repository": "https://github.com/eastgatedev/eastgate-skills",
+  "license": "MIT",
+  "keywords": [
+    "authoring",
+    "codex",
+    "computer-use",
+    "english",
+    "hooks",
+    "learning",
+    "macos",
+    "productivity",
+    "research",
+    "skill-review",
+    "skills",
+    "text-to-speech"
+  ],
+  "skills": [
+    "./skills/macos/computer-use-alert",
+    "./skills/research/verified-research",
+    "./skills/authoring/skill-review",
+    "./skills/learning/english-coach"
+  ]
+}

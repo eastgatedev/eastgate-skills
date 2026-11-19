@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""english-coach: settings, hooks and speech for the english-coach skill.
+
+Usage:
+  ec status                 show the settings
+  ec on | ec off            turn the coach on / off (first `on` creates the settings and the log)
+  ec path [<file>]          show or set where the mistake log lives
+  ec lang [<code>|auto]     language for the short explanations (auto = the language you otherwise
+                            write to Claude in; English if you only write English)
+  ec voice [on|off]         read each corrected sentence aloud after the reply
+  ec voice-name [<name>]    pick a system voice (empty = system default English voice)
+  ec rate [<words/min>]     speaking rate (default 175)
+  ec say <text...> | -     read any word or sentence aloud now (- reads it from stdin)
+  ec hook-prompt            UserPromptSubmit hook: adds one reminder line for mostly-English messages
+  ec hook-stop              Stop hook: reads aloud the 🔊 lines of the last reply (voice on only)
+
+Settings live in $EC_HOME/config.json (default ~/.claude/english-coach/). No settings file = off.
+When off, both hooks exit at once and print nothing, so they cost no tokens.
+
+Speech is local: `say` on macOS, `spd-say` / `espeak-ng` / `espeak` on Linux, the built-in
+System.Speech voice on Windows. No engine found = no sound, nothing breaks.
+EC_DRY_RUN=1 prints the speech command instead of running it (used by the tests).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path(os.environ.get('EC_HOME', Path.home() / '.claude' / 'english-coach'))
+CONFIG = HOME / 'config.json'
+DEFAULTS = {'enabled': False, 'log_path': str(HOME / 'mistake-log.md'), 'lang': 'auto',
+            'voice': False, 'voice_name': '', 'rate': 175, 'min_english_ratio': 0.6}
+SPEAK_MARK = '🔊'
+
+LOG_TEMPLATE = """# English mistake log
+
+Written by the english-coach skill. One row per mistake pattern; Count goes up when it repeats.
+At 5 (and 10) the coach offers a short drill.
+
+| Wrong | Right | Rule | Count | Last seen |
+|---|---|---|---|---|
+"""
+
+
+def load():
+    if not CONFIG.is_file():
+        return None
+    try:
+        return {**DEFAULTS, **json.loads(CONFIG.read_text(encoding='utf-8'))}
+    except (OSError, ValueError):
+        return None
+
+
+def save(cfg):
+    HOME.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+
+
+def ensure_log(cfg):
+    p = Path(os.path.expanduser(cfg['log_path']))
+    if not p.exists():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(LOG_TEMPLATE, encoding='utf-8')
+    return p
+
+
+def in_git_repo(path):
+    d = Path(path).expanduser().resolve().parent
+    for parent in [d, *d.parents]:
+        if (parent / '.git').exists():
+            return parent
+    return None
+
+
+# ---------- language check ----------
+
+def english_share(text):
+    """Share of letters that are Latin, after removing code, URLs, paths and slash commands."""
+    t = re.sub(r'```.*?```', ' ', text, flags=re.S)
+    t = re.sub(r'`[^`]*`', ' ', t)
+    t = re.sub(r'https?://\S+|\S*/\S+|\S+\.\w{1,5}\b', ' ', t)
+    latin = len(re.findall(r'[A-Za-z]', t))
+    other = len(re.findall(r'[^\W\d_A-Za-z]', t))
+    words = len(re.findall(r'[A-Za-z]{2,}', t))
+    total = latin + other * 2          # one CJK character carries about a word; weigh it up
+    return (latin / total if total else 0.0), words
+
+
+ENGLISH_WORDS = set("""the a an is are was were be been am to and or of in on for with not no do does
+did don't can can't will would should could have has had i you he she it we they this that what
+how why when where please my your our me us there here if but so just about from""".split())
+
+
+def short_path(p):
+    home = str(Path.home())
+    return '~' + p[len(home):] if p.startswith(home) else p
+
+
+def is_mostly_english(text, cfg):
+    """Mostly Latin letters, at least four words, and some common English words: French,
+    German or Malay in Latin script don't count."""
+    s = text.strip()
+    if not s or s.startswith('/') or s.startswith('!'):
+        return False
+    share, words = english_share(s)
+    if words < 4 or share < cfg['min_english_ratio']:
+        return False
+    found = [w for w in re.findall(r"[A-Za-z']+", s.lower()) if w in ENGLISH_WORDS]
+    return len(found) >= 2
+
+
+# ---------- speech ----------
+
+def speech_cmd(text, cfg):
+    """The argv to speak `text`. The text and voice never become shell or PowerShell code:
+    they are passed as separate argv items (and through env vars on Windows), and leading
+    dashes are dropped so a line can't be read as an option."""
+    text = text.lstrip('- \t').strip() or '.'
+    rate = str(int(cfg.get('rate') or 175))
+    voice = (cfg.get('voice_name') or '').lstrip('-')
+    if sys.platform == 'darwin' and shutil.which('say'):
+        return ['say', '-r', rate] + (['-v', voice] if voice else []) + [text]
+    if sys.platform.startswith('linux'):
+        if shutil.which('spd-say'):
+            rel = str(max(-100, min(100, (int(rate) - 175) // 2)))
+            return ['spd-say', '-w', '-l', 'en', '-r', rel] + (['-y', voice] if voice else []) + [text]
+        for eng in ('espeak-ng', 'espeak'):
+            if shutil.which(eng):
+                return [eng, '-s', rate] + (['-v', voice] if voice else ['-v', 'en']) + [text]
+    if sys.platform.startswith('win') and shutil.which('powershell'):
+        return ['powershell', '-NoProfile', '-Command',
+                'Add-Type -AssemblyName System.Speech;'
+                '$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;'
+                'if ($env:EC_VOICE) { $s.SelectVoice($env:EC_VOICE) };'
+                '$s.Rate=[int]$env:EC_RATE;'
+                '$s.Speak($env:EC_TEXT)']
+    return None
+
+
+def speech_env(text, cfg):
+    """Windows reads the text and voice from these; harmless elsewhere."""
+    return {**os.environ, 'EC_TEXT': text.lstrip('- \t').strip() or '.',
+            'EC_VOICE': (cfg.get('voice_name') or '').lstrip('-'),
+            'EC_RATE': str(max(-10, min(10, (int(cfg.get('rate') or 175) - 175) // 15)))}
+
+
+def stop_previous_speaker():
+    """A new reply interrupts the last one's speech instead of talking over it."""
+    pidfile = HOME / 'speaker.pid'
+    try:
+        pid = int(pidfile.read_text().strip())
+        if hasattr(os, 'killpg'):
+            os.killpg(pid, 15)
+        else:
+            os.kill(pid, 15)
+    except (OSError, ValueError):
+        pass
+
+
+def speak(lines, cfg, wait=False):
+    """Speak lines one after another. Without wait, hand them to one background process so
+    the hook returns at once and the lines never talk over each other."""
+    lines = [l for l in (x.strip() for x in lines) if l]
+    if not lines:
+        return 0
+    if speech_cmd('test', cfg) is None:
+        print('english-coach: no speech engine found on this computer', file=sys.stderr)
+        return 1
+    if os.environ.get('EC_DRY_RUN'):
+        for line in lines:
+            print('SPEAK', ' '.join(speech_cmd(line, cfg)))
+        return 0
+    if not wait:
+        stop_previous_speaker()
+        proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), 'say', '--wait', *lines],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            HOME.mkdir(parents=True, exist_ok=True)
+            (HOME / 'speaker.pid').write_text(str(proc.pid))
+        except OSError:
+            pass
+        return 0
+    for line in lines:
+        subprocess.run(speech_cmd(line, cfg), env=speech_env(line, cfg),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return 0
+
+
+# ---------- hooks ----------
+
+def read_hook_input():
+    try:
+        raw = sys.stdin.buffer.read().decode('utf-8', 'replace')   # Windows pipes aren't UTF-8 by default
+        return json.loads(raw or '{}')
+    except ValueError:
+        return {}
+
+
+def hook_prompt():
+    cfg = load()
+    if not cfg or not cfg['enabled']:
+        return 0
+    data = read_hook_input()
+    if not is_mostly_english(data.get('prompt', ''), cfg):
+        return 0
+    lang = 'the language the user otherwise writes to you in' if cfg['lang'] == 'auto' else cfg['lang']
+    msg = (f"[english-coach] This message is mostly English. Follow the english-coach skill: end your "
+           f"reply with an English note (1-2 fixes, explained in {lang}) and log them in "
+           f"{short_path(cfg['log_path'])}. Skip it if the English is fine, pasted or quoted, or the moment is urgent.")
+    if cfg['voice']:
+        msg += f" Put each corrected sentence on its own line starting with {SPEAK_MARK} so it is read aloud."
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
+                                             'additionalContext': msg}}))   # ASCII-safe on any console
+    return 0
+
+
+def last_reply_text(transcript):
+    """Text of the assistant messages after the last real user prompt in a JSONL transcript."""
+    texts = []
+    try:
+        with open(transcript, 'rb') as f:              # only the end matters; transcripts grow to MBs
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 512 * 1024))
+            lines = f.read().decode('utf-8', 'replace').splitlines()[1 if size > 512 * 1024 else 0:]
+    except OSError:
+        return ''
+    for raw in lines:
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        msg = e.get('message') or {}
+        content = msg.get('content')
+        if e.get('type') == 'user':
+            is_tool_result = isinstance(content, list) and any(
+                isinstance(c, dict) and c.get('type') == 'tool_result' for c in content)
+            if not is_tool_result:
+                texts = []
+        elif e.get('type') == 'assistant' and isinstance(content, list):
+            texts += [c.get('text', '') for c in content if isinstance(c, dict) and c.get('type') == 'text']
+    return '\n'.join(texts)
+
+
+def speak_lines_in(text):
+    out = []
+    for line in text.splitlines():
+        s = line.strip().lstrip('>-* ').strip()
+        if s.startswith(SPEAK_MARK):
+            s = s[len(SPEAK_MARK):].strip()
+            s = re.sub(r'[*_`]', '', s).strip().strip('"“”')
+            if s:
+                out.append(s)
+    return out[:4]
+
+
+def hook_stop():
+    cfg = load()
+    if not cfg or not cfg['enabled'] or not cfg['voice']:
+        return 0
+    data = read_hook_input()
+    if data.get('stop_hook_active'):
+        return 0
+    lines = speak_lines_in(last_reply_text(data.get('transcript_path', '')))
+    speak(lines, cfg)
+    return 0
+
+
+# ---------- commands ----------
+
+def status(cfg):
+    if not cfg:
+        print('english-coach: off (not set up yet). `ec on` to start.')
+        return 0
+    print(f"english-coach: {'on' if cfg['enabled'] else 'off'}")
+    print(f"log:   {cfg['log_path']}")
+    print(f"lang:  {cfg['lang']}")
+    print(f"voice: {'on' if cfg['voice'] else 'off'}"
+          + (f" ({cfg['voice_name']}, {cfg['rate']} wpm)" if cfg['voice_name'] else f" ({cfg['rate']} wpm)"))
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ('-h', '--help', 'help'):
+        print(__doc__)
+        return 0
+    cmd, args = argv[0], argv[1:]
+    if cmd == 'hook-prompt':
+        return hook_prompt()
+    if cmd == 'hook-stop':
+        return hook_stop()
+    cfg = load()
+    if cmd == 'status':
+        return status(cfg)
+    if cmd == 'say':
+        wait = bool(args and args[0] == '--wait')
+        if wait:
+            args = args[1:]
+        if args == ['-']:
+            args = [sys.stdin.read().strip()]
+        if not args or not any(args):
+            print('usage: ec say <text...>  (or: echo text | ec say -)', file=sys.stderr)
+            return 2
+        return speak(args if wait else [' '.join(args)], cfg or DEFAULTS, wait=wait)
+    cfg = cfg or dict(DEFAULTS)
+    if cmd in ('on', 'off'):
+        cfg['enabled'] = cmd == 'on'
+        save(cfg)
+        if cmd == 'on':
+            log = ensure_log(cfg)
+            print(f'english-coach: on. Mistakes go to {log}. `ec off` to stop.')
+            repo = in_git_repo(log)
+            if repo:
+                print(f'note: the log is inside the git repository {repo}. '
+                      'If that repository is public, the sentences in it will be public too.')
+        else:
+            print('english-coach: off. Nothing runs on your messages now.')
+        return 0
+    if cmd == 'path':
+        if args:
+            cfg['log_path'] = str(Path(os.path.expanduser(args[0])).resolve())
+            save(cfg)
+            if cfg['enabled']:
+                ensure_log(cfg)
+            repo = in_git_repo(cfg['log_path'])
+            if repo:
+                print(f'note: the log is inside the git repository {repo}. '
+                      'If that repository is public, the sentences in it will be public too.')
+        print(cfg['log_path'])
+        return 0
+    if cmd == 'lang':
+        if args:
+            cfg['lang'] = args[0]
+            save(cfg)
+        print(cfg['lang'])
+        return 0
+    if cmd == 'voice':
+        if args:
+            if args[0] not in ('on', 'off'):
+                print('usage: ec voice on|off', file=sys.stderr)
+                return 2
+            cfg['voice'] = args[0] == 'on'
+            save(cfg)
+            if cfg['voice'] and speech_cmd('test', cfg) is None:
+                print('note: no speech engine found on this computer, so nothing will be heard.')
+        print('voice: ' + ('on' if cfg['voice'] else 'off'))
+        return 0
+    if cmd == 'voice-name':
+        cfg['voice_name'] = args[0] if args else ''
+        save(cfg)
+        print('voice name: ' + (cfg['voice_name'] or 'system default'))
+        return 0
+    if cmd == 'rate':
+        if args:
+            try:
+                cfg['rate'] = max(80, min(400, int(args[0])))
+            except ValueError:
+                print('usage: ec rate <words per minute>', file=sys.stderr)
+                return 2
+            save(cfg)
+        print(cfg['rate'])
+        return 0
+    print(f'unknown command: {cmd}\n', file=sys.stderr)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
