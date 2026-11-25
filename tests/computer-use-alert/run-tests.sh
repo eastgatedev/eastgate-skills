@@ -89,6 +89,9 @@ for c in $'orca computer  click --app "Final Cut Pro" --x 1' $'orca computer \\\
   banner | grep -qF "后台操作 $want" && ok "fires and names the app: $(printf '%s' "$c" | tr '\n\t' '  ' | cut -c1-40)" || bad "fires and names the app: $(printf '%s' "$c" | tr '\n\t' '  ' | cut -c1-40) [$(banner | cut -c1-120)]"
   "$CU" stop
 done
+hookj 'orca computer click --app '"'"'x" & do shell script "touch /tmp/cu-pwn" & "'"'"' --x 1'; sleep 1
+! banner | grep -q 'shell' && ! banner | grep -q '"' && [ ! -e /tmp/cu-pwn ] && ok "an app name is reduced to plain characters" || bad "an app name is reduced to plain characters [$(banner | cut -c1-140)]"
+"$CU" stop
 # mode switch and the end line
 hookj 'orca computer click --app CapCut'; sleep 1
 grep -q '^background	CapCut' "$CU_ALERT_STATE_DIR/mode" && ok "background mode is recorded" || bad "background mode is recorded"

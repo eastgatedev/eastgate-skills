@@ -69,6 +69,7 @@ for i, t in enumerate(toks):
         app = toks[i + 1]; break
 if not app and m.group(1) == "launch-app":
     app = next((t for t in toks if not t.startswith("-")), "")
+app = re.sub(r"[^\w .+-]", "", app)[:40].strip()   # shown on screen and spoken: keep it to a plain name
 print("ACT:" + app)
 ' 2>/dev/null)"
   [ -n "$parsed" ] || exit 0
@@ -253,7 +254,8 @@ start() {
     echo $! > "$PIDF"
     disown 2>/dev/null || true
   else
-    osascript -e "display notification \"$TEXT\" with title \"Claude\"" >/dev/null 2>&1 || true
+    # the text goes in as an argument, never into the AppleScript source
+    osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Claude"' -e 'end run' "$TEXT" >/dev/null 2>&1 || true
     echo "notification" > "$PIDF.fallback"
   fi
   announce "$SOUND_START" start

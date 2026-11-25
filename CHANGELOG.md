@@ -57,6 +57,13 @@ All notable changes to this collection. The format follows
   go through it, and a fix that changes behaviour gets its old-vs-new test on 2–3 prompts; without
   it installed, Claude makes the fixes directly and compares one prompt on both versions itself.
 
+### Security
+
+- `computer-use-alert`: the app name read from an `orca computer` command is reduced to letters,
+  digits, spaces and `.+-_` (40 characters at most), and the notification fallback (no `swiftc`)
+  passes its text to `osascript` as an argument instead of building AppleScript from it, so a
+  crafted app name or `CU_ALERT_TEXT` can't run AppleScript.
+
 ### Fixed
 
 - `computer-use-alert`: the preferred voice (Tingting for Simplified Chinese, Meijia, Samantha, …) is found again on newer macOS, which names voices like "Tingting (Chinese (China mainland))". The exact-name match missed it and the alert fell back to the first voice of the locale (Eddy, a male voice).
