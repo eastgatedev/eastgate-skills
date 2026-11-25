@@ -5,7 +5,8 @@
 2. Set the same version in both places:
    - `.claude-plugin/plugin.json` → `version`
    - `.claude-plugin/marketplace.json` → `metadata.version` and the `eastgate` entry's `version`
-3. Check and test:
+3. Security review first, locally (see `AGENTS.md` § Before any push to GitHub): run
+   `/security-review` on the diff and fix every real finding. Then check and test:
    ```bash
    claude plugin validate .
    for t in tests/*/run-tests.sh; do "$t" || exit 1; done
