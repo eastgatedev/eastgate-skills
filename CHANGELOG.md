@@ -6,8 +6,20 @@ All notable changes to this collection. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-25
+
 ### Added
 
+- `computer-use-alert`: also alerts for Orca's background computer use (`orca computer …`, run
+  through Bash). A new `cu-alert hook-bash` (a `PreToolUse` hook on Bash) shows an amber frame naming
+  the app (「Claude is working in CapCut in the background — please leave it open」) for acting
+  `orca computer` commands, and stays silent for read-only ones and every other command. Orca doesn't
+  take the pointer, so the old hook never fired. Red means hands off the Mac; amber means the Mac is
+  yours, only leave that app open. Banner and spoken start and end lines in all 12 languages (the mode
+  is kept in the state folder, so `stop` uses the right end line); a bundle ID is shown as the app's
+  name; `CU_ALERT_COLOR_BG` sets the amber. Only the command is parsed (never the description or a
+  quoted mention), any spacing or line continuation works, and a real computer-use call replaces an
+  amber frame with the red one.
 - `verified-research`: `codex_pass.py version` checks that the installed Codex CLI is the newest
   release (npm registry, else GitHub releases; looked up at most once a day and cached) and gives
   the upgrade command for the installer it came from (npm, Homebrew cask or formula). The skill runs
@@ -45,6 +57,10 @@ All notable changes to this collection. The format follows
   go through it, and a fix that changes behaviour gets its old-vs-new test on 2–3 prompts; without
   it installed, Claude makes the fixes directly and compares one prompt on both versions itself.
 
+### Fixed
+
+- `computer-use-alert`: the preferred voice (Tingting for Simplified Chinese, Meijia, Samantha, …) is found again on newer macOS, which names voices like "Tingting (Chinese (China mainland))". The exact-name match missed it and the alert fell back to the first voice of the locale (Eddy, a male voice).
+
 ## [0.1.0] - 2026-11-13
 
 ### Added
@@ -66,5 +82,5 @@ All notable changes to this collection. The format follows
   convention) says. `codex_pass.py` checks Codex, reads the free quota, runs and reports on the
   pass. The read-only sandbox blocks writes, not reads: see the skill's Privacy notes.
 
-[Unreleased]: https://github.com/eastgatedev/eastgate-skills/compare/eastgate--v0.1.0...HEAD
-[0.1.0]: https://github.com/eastgatedev/eastgate-skills/releases/tag/eastgate--v0.1.0
+[Unreleased]: https://github.com/eastgatedev/eastgate-skills/compare/eastgate--v0.2.0...HEAD
+[0.2.0]: https://github.com/eastgatedev/eastgate-skills/releases/tag/eastgate--v0.2.0

@@ -10,6 +10,9 @@
 #   cu-alert test     show it for 5 seconds, then stop
 #   cu-alert build    (re)compile the overlay
 #   cu-alert lang     print the language and voice that will be used
+#   cu-alert hook-bash  PreToolUse hook for Bash: reads the hook payload on stdin and, only for an
+#                     acting `orca computer` command (click, type-text, launch-app, ...), shows the
+#                     background-mode alert: Claude is working in that app behind your back, leave it open
 #
 # Language: the banner and the spoken lines follow the Mac's first preferred language
 # (System Settings > General > Language & Region). Built in: en, zh-Hans, zh-Hant, ja, ko,
@@ -25,7 +28,8 @@
 #   CU_ALERT_SOUND_START sound file             (default: /System/Library/Sounds/Glass.aiff)
 #   CU_ALERT_SOUND_END   sound file             (default: /System/Library/Sounds/Hero.aiff)
 #   CU_ALERT_COLOR       frame colour, #RRGGBB  (default: #FF3B30)
-#   CU_ALERT_IDLE        seconds without a computer-use call before the frame removes itself (default: 180)
+#   CU_ALERT_COLOR_BG    frame colour in background mode (Orca)  (default: #FF9500)
+#   CU_ALERT_IDLE        seconds without a computer-use or acting `orca computer` call before the frame removes itself (default: 180)
 #   CU_ALERT_MUTE=1      no sound and no voice
 #   CU_ALERT_DISABLE=1   do nothing at all
 
@@ -33,9 +37,60 @@ set -u
 [ "$(uname -s)" = "Darwin" ] || exit 0
 [ "${CU_ALERT_DISABLE:-0}" = "1" ] && exit 0
 
+# Orca's computer use (`orca computer ...`, run through Bash) drives an app in the background: it
+# doesn't take the pointer, but the person can still close or change that app mid-job. Only acting
+# subcommands raise the alert; reads (get-app-state, list-apps, wait, ...) stay silent. This runs on
+# every Bash call, so it leaves early and cheaply when the command is anything else.
+if [ "${1:-}" = "hook-bash" ]; then
+  payload="$(cat)"
+  case "$payload" in *computer*) ;; *) exit 0 ;; esac
+  # only the command itself, never the description; first acting `orca computer` in it
+  parsed="$(printf '%s' "$payload" | /usr/bin/python3 -c '
+import sys, json, re, shlex
+try:
+    c = json.load(sys.stdin).get("tool_input", {}).get("command", "")
+except Exception:
+    sys.exit(0)
+c = c.replace("\\\n", " ")
+acts = "launch-app|click|type-text|set-value|press-key|hotkey|drag|scroll|paste-text|perform-secondary-action"
+m = re.search(r"(?:^|[;&|(\s])orca(?:-dev|-ide)?\s+computer\s+(" + acts + r")(?=\s|$)", c)
+if not m:
+    sys.exit(0)
+seg = re.split(r"[;&|\n]", c[m.end():])[0]
+try:
+    toks = shlex.split(seg)
+except ValueError:
+    toks = seg.split()
+app = ""
+for i, t in enumerate(toks):
+    if t.startswith("--app="):
+        app = t[6:]; break
+    if t == "--app" and i + 1 < len(toks):
+        app = toks[i + 1]; break
+if not app and m.group(1) == "launch-app":
+    app = next((t for t in toks if not t.startswith("-")), "")
+print("ACT:" + app)
+' 2>/dev/null)"
+  [ -n "$parsed" ] || exit 0
+  app="${parsed#ACT:}"
+  case "$app" in
+    pid:*) app="" ;;
+    *.*.*) n="$(mdfind "kMDItemCFBundleIdentifier == '$app'" 2>/dev/null | head -1)"; [ -n "$n" ] && app="$(basename "$n" .app)" ;;
+  esac
+  export CU_ALERT_MODE=background CU_ALERT_APP="$app"
+  set -- beat
+fi
+
+STATE="${CU_ALERT_STATE_DIR:-$HOME/Library/Caches/claude-computer-use-alert}"
+MODEF="$STATE/mode"
+# `stop` comes from a hook that doesn't know the mode: read the one the frame was started in
+if [ "${1:-}" = "stop" ] && [ -z "${CU_ALERT_MODE:-}" ] && [ -f "$MODEF" ]; then
+  IFS='	' read -r CU_ALERT_MODE CU_ALERT_APP < "$MODEF" || true
+  export CU_ALERT_MODE CU_ALERT_APP
+fi
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$HERE/banner.swift"
-STATE="${CU_ALERT_STATE_DIR:-$HOME/Library/Caches/claude-computer-use-alert}"
 BIN="$STATE/cu-banner"
 PIDF="$STATE/banner.pid"
 BEAT="$STATE/heartbeat"
@@ -79,6 +134,7 @@ strings_for() {
 }
 
 # A `say` voice for a language: preferred names first, else the first voice whose locale matches.
+# Newer macOS names voices "Tingting (Chinese (China mainland))", so a preferred name also matches as a prefix.
 voice_for() {
   local want prefer list name
   case "$1" in
@@ -99,7 +155,7 @@ voice_for() {
   list="$(say -v '?' 2>/dev/null | awk '{for (i = 2; i <= NF; i++) if ($i ~ /^[a-z][a-z][a-z]?_[A-Z][A-Z]$/) {
       n = $1; for (j = 2; j < i; j++) n = n " " $j; print $i "\t" n; break } }')"
   for name in $prefer; do
-    printf '%s\n' "$list" | awk -F'\t' -v n="$name" -v w=" $want " 'index(w, " " $1 " ") && $2 == n {print $2; f=1; exit} END {exit !f}' && return 0
+    printf '%s\n' "$list" | awk -F'\t' -v n="$name" -v w=" $want " 'index(w, " " $1 " ") && ($2 == n || index($2, n " (") == 1) {print $2; f=1; exit} END {exit !f}' && return 0
   done
   for loc in $want; do
     name="$(printf '%s\n' "$list" | awk -F'\t' -v l="$loc" '$1 == l {print $2; exit}')"
@@ -108,7 +164,30 @@ voice_for() {
   return 1
 }
 
-STRINGS="$(strings_for "$LANG_CODE")"
+# background mode (Orca): <lang> <app or ""> -> three lines: banner, start, end
+strings_bg_for() {
+  local a="$2"
+  case "$1" in
+    zh-Hans) [ -z "${a}" ] && a="一个应用"; printf '%s\n' "Claude 正在后台操作 ${a}：请先别关掉它" "Claude 开始在后台操作 ${a}" "Claude 在后台操作完了" ;;
+    zh-Hant) [ -z "${a}" ] && a="一個應用程式"; printf '%s\n' "Claude 正在背景操作 ${a}：請先別關掉它" "Claude 開始在背景操作 ${a}" "Claude 在背景操作完了" ;;
+    ja) [ -z "${a}" ] && a="アプリ"; printf '%s\n' "Claude がバックグラウンドで ${a} を操作中：閉じないでください" "Claude がバックグラウンドで ${a} の操作を始めます" "Claude のバックグラウンド操作が終わりました" ;;
+    ko) [ -z "${a}" ] && a="앱"; printf '%s\n' "Claude가 백그라운드에서 ${a} 를 조작 중입니다: 닫지 마세요" "Claude가 백그라운드에서 ${a} 조작을 시작합니다" "Claude가 백그라운드 조작을 마쳤습니다" ;;
+    es) [ -z "${a}" ] && a="una app"; printf '%s\n' "Claude está usando ${a} en segundo plano: no la cierres" "Claude empieza a usar ${a} en segundo plano" "Claude ha terminado en segundo plano" ;;
+    fr) [ -z "${a}" ] && a="une app"; printf '%s\n' "Claude utilise ${a} en arrière-plan : ne la fermez pas" "Claude commence à utiliser ${a} en arrière-plan" "Claude a fini en arrière-plan" ;;
+    de) [ -z "${a}" ] && a="eine App"; printf '%s\n' "Claude bedient ${a} im Hintergrund – bitte nicht schließen" "Claude bedient jetzt ${a} im Hintergrund" "Claude ist im Hintergrund fertig" ;;
+    pt) [ -z "${a}" ] && a="um app"; printf '%s\n' "O Claude está usando ${a} em segundo plano: não feche" "O Claude começou a usar ${a} em segundo plano" "O Claude terminou em segundo plano" ;;
+    it) [ -z "${a}" ] && a="un'app"; printf '%s\n' "Claude sta usando ${a} in background: non chiuderla" "Claude sta usando ${a} in background" "Claude ha finito in background" ;;
+    ms) [ -z "${a}" ] && a="sebuah aplikasi"; printf '%s\n' "Claude sedang menggunakan ${a} di latar belakang: jangan tutup" "Claude mula menggunakan ${a} di latar belakang" "Claude sudah selesai di latar belakang" ;;
+    id) [ -z "${a}" ] && a="sebuah aplikasi"; printf '%s\n' "Claude sedang memakai ${a} di latar belakang: jangan ditutup" "Claude mulai memakai ${a} di latar belakang" "Claude selesai di latar belakang" ;;
+    *)  [ -z "${a}" ] && a="an app"; printf '%s\n' "Claude is working in ${a} in the background — please leave it open" "Claude is working in ${a} in the background" "Claude is done in the background" ;;
+  esac
+}
+
+if [ "${CU_ALERT_MODE:-}" = "background" ]; then
+  STRINGS="$(strings_bg_for "$LANG_CODE" "${CU_ALERT_APP:-}")"
+else
+  STRINGS="$(strings_for "$LANG_CODE")"
+fi
 DEF_TEXT="$(printf '%s\n' "$STRINGS" | sed -n 1p)"
 DEF_START="$(printf '%s\n' "$STRINGS" | sed -n 2p)"
 DEF_END="$(printf '%s\n' "$STRINGS" | sed -n 3p)"
@@ -116,7 +195,7 @@ DEF_END="$(printf '%s\n' "$STRINGS" | sed -n 3p)"
 TEXT="${CU_ALERT_TEXT:-$DEF_TEXT}"
 SOUND_START="${CU_ALERT_SOUND_START:-/System/Library/Sounds/Glass.aiff}"
 SOUND_END="${CU_ALERT_SOUND_END:-/System/Library/Sounds/Hero.aiff}"
-COLOR="${CU_ALERT_COLOR:-#FF3B30}"
+if [ "${CU_ALERT_MODE:-}" = "background" ]; then COLOR="${CU_ALERT_COLOR_BG:-#FF9500}"; else COLOR="${CU_ALERT_COLOR:-#FF3B30}"; fi
 IDLE="${CU_ALERT_IDLE:-180}"
 
 # Voice and spoken lines are resolved only when something is spoken (`say -v '?'` is slow-ish).
@@ -127,7 +206,8 @@ resolve_voice() {
   [ -n "$VOICE" ] && return 0
   if ! VOICE="$(voice_for "$LANG_CODE")"; then
     # no voice for this language on this Mac: speak the English lines instead
-    local en; en="$(strings_for en)"
+    local en
+    if [ "${CU_ALERT_MODE:-}" = "background" ]; then en="$(strings_bg_for en "${CU_ALERT_APP:-}")"; else en="$(strings_for en)"; fi
     [ -z "${CU_ALERT_SAY_START+x}" ] && SAY_START="$(printf '%s\n' "$en" | sed -n 2p)"
     [ -z "${CU_ALERT_SAY_END+x}" ] && SAY_END="$(printf '%s\n' "$en" | sed -n 3p)"
     VOICE="$(voice_for en || true)"
@@ -162,9 +242,12 @@ announce() {  # $1 sound file, $2 start|end
   disown 2>/dev/null || true
 }
 
+MODE_NOW="${CU_ALERT_MODE:-foreground}	${CU_ALERT_APP:-}"
+
 start() {
   touch "$BEAT"
   running && return 0
+  printf '%s\n' "$MODE_NOW" > "$MODEF"
   if ensure_built; then
     nohup "$BIN" "$TEXT" "$BEAT" "$IDLE" "$COLOR" >/dev/null 2>&1 &
     echo $! > "$PIDF"
@@ -180,19 +263,23 @@ stop() {
   local was=0
   if running; then kill "$(cat "$PIDF")" 2>/dev/null; was=1; fi
   if [ -f "$PIDF.fallback" ]; then rm -f "$PIDF.fallback"; was=1; fi
-  rm -f "$PIDF" "$BEAT"
+  rm -f "$PIDF" "$BEAT" "$MODEF"
   [ "$was" = "1" ] && announce "$SOUND_END" end
   return 0
 }
 
 case "${1:-}" in
   start)  start ;;
-  beat)   touch "$BEAT"; running || start ;;
+  beat)   touch "$BEAT"
+          # a frame started in the other mode (or for another app) is replaced: never leave the amber
+          # "leave it open" frame up while the pointer is taken, nor a stale app name
+          if running && [ "$(cat "$MODEF" 2>/dev/null)" != "$MODE_NOW" ]; then kill "$(cat "$PIDF")" 2>/dev/null; rm -f "$PIDF"; fi
+          running || start ;;
   stop)   stop ;;
   status) running && echo on || echo off ;;
   test)   start; sleep 5; stop ;;
   build)  build && echo "built $BIN" ;;
   lang)   resolve_voice; printf 'language: %s\nvoice:    %s\nbanner:   %s\nstart:    %s\nend:      %s\n' "$LANG_CODE" "${VOICE:-system default}" "$TEXT" "$SAY_START" "$SAY_END" ;;
-  *) sed -n '2,36p' "$0"; exit 2 ;;
+  *) sed -n '2,35p' "$0"; exit 2 ;;
 esac
 exit 0

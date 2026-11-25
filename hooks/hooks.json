@@ -10,6 +10,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/macos/computer-use-alert/scripts/cu-alert\" hook-bash",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [

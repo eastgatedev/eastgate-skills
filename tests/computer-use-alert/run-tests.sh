@@ -3,7 +3,9 @@
 # Run: tests/run-tests.sh   (macOS; shows a frame on screen for a few seconds)
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-export CU_ALERT_STATE_DIR="$(mktemp -d)" CU_ALERT_MUTE=1
+# the person's own settings (CU_ALERT_VOICE, …) must not leak into the tests
+for v in $(env | sed -n 's/^\(CU_ALERT_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
+export CU_ALERT_STATE_DIR="$(mktemp -d)" CU_ALERT_MUTE=1 CU_ALERT_LANG=zh-Hans
 CU="$ROOT/skills/macos/computer-use-alert/scripts/cu-alert"
 pass=0; fail=0
 ok()  { echo "ok   $1"; pass=$((pass+1)); }
@@ -49,6 +51,53 @@ out=$(PATH="$fake:$PATH" CU_ALERT_LANG=ja "$CU" lang)
 echo "$out" | grep -q "voice:    Samantha" && echo "$out" | grep -q "start:    Claude is using the computer" && echo "$out" | grep -q "マウス" \
   && ok "no voice for the language: banner stays, speech falls back to English" || bad "no voice for the language: banner stays, speech falls back to English"
 rm -rf "$fake"
+fake="$(mktemp -d)"; printf '#!/bin/sh\n[ "$1" = "-v" ] && [ "$2" = "?" ] && printf "Eddy (Chinese (China mainland)) zh_CN    # hi\\nTingting (Chinese (China mainland)) zh_CN    # hi\\n"\nexit 0\n' > "$fake/say"; chmod +x "$fake/say"
+out=$(PATH="$fake:$PATH" CU_ALERT_LANG=zh-Hans "$CU" lang)
+echo "$out" | grep -q "voice:    Tingting" && ok "preferred voice found under macOS's new long name" || bad "preferred voice found under macOS's new long name [$out]"
+rm -rf "$fake"
+
+# Orca background mode: the Bash hook fires only on acting `orca computer` commands
+hook() { printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}' "$1" | "$CU" hook-bash; }
+hook 'ls -la'; sleep 1
+[ "$("$CU" status)" = off ] && ok "hook-bash ignores other commands" || bad "hook-bash ignores other commands"
+hook 'orca computer get-app-state --app CapCut --json'; sleep 1
+[ "$("$CU" status)" = off ] && ok "hook-bash ignores read-only orca computer commands" || bad "hook-bash ignores read-only orca computer commands"
+hook 'orca computer click --app CapCut --x 10 --y 20 --json'; sleep 1
+[ "$("$CU" status)" = on ] && ok "hook-bash starts the alert on an acting orca computer command" || bad "hook-bash starts the alert on an acting orca computer command"
+"$CU" stop
+out=$(CU_ALERT_LANG=zh-Hans CU_ALERT_MODE=background CU_ALERT_APP=CapCut "$CU" lang)
+echo "$out" | grep -q "后台操作 CapCut" && ok "background banner names the app" || bad "background banner names the app"
+out=$(CU_ALERT_LANG=en CU_ALERT_MODE=background CU_ALERT_APP=CapCut "$CU" lang)
+echo "$out" | grep -q "^start:    Claude is working in CapCut in the background" && echo "$out" | grep -q "^end:      Claude is done in the background" && ok "background mode speaks its own lines" || bad "background mode speaks its own lines"
+out=$(CU_ALERT_LANG=en CU_ALERT_MODE=background "$CU" lang)
+echo "$out" | grep -q "working in an app in the background" && ok "background banner without an app name" || bad "background banner without an app name"
+t0=$(python3 -c 'import time;print(time.time())'); hook 'git status'; t1=$(python3 -c 'import time;print(time.time())')
+python3 -c "import sys; sys.exit(0 if $t1-$t0 < 0.3 else 1)" && ok "hook-bash returns fast on other commands" || bad "hook-bash returns fast on other commands"
+
+# parsing: the command only, any spacing, the app name in every form
+banner() { ps -o args= -p "$(pid)" 2>/dev/null; }
+hookj() { python3 -c 'import json,sys;print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1],"description":sys.argv[2] if len(sys.argv)>2 else ""}}))' "$@" | "$CU" hook-bash; }
+hookj 'git commit -m "alert on orca computer click"'; sleep 1
+[ "$("$CU" status)" = off ] && ok "a quoted mention in a commit message does not fire" || bad "a quoted mention in a commit message does not fire"
+hookj 'ls' 'run orca computer click on CapCut'; sleep 1
+[ "$("$CU" status)" = off ] && ok "the description is ignored" || bad "the description is ignored"
+hookj 'orca computer scroll-to --app X'; sleep 1
+[ "$("$CU" status)" = off ] && ok "a subcommand prefix (scroll-to) does not fire" || bad "a subcommand prefix (scroll-to) does not fire"
+for c in $'orca computer  click --app "Final Cut Pro" --x 1' $'orca computer \\\n  click --app=CapCut' $'orca\tcomputer\tlaunch-app --app CapCut' 'orca computer get-app-state --app CapCut; orca computer click --app Safari;'; do
+  hookj "$c"; sleep 1
+  case "$c" in *Final*) want="Final Cut Pro" ;; *Safari*) want="Safari" ;; *) want="CapCut" ;; esac
+  banner | grep -qF "后台操作 $want" && ok "fires and names the app: $(printf '%s' "$c" | tr '\n\t' '  ' | cut -c1-40)" || bad "fires and names the app: $(printf '%s' "$c" | tr '\n\t' '  ' | cut -c1-40) [$(banner | cut -c1-120)]"
+  "$CU" stop
+done
+# mode switch and the end line
+hookj 'orca computer click --app CapCut'; sleep 1
+grep -q '^background	CapCut' "$CU_ALERT_STATE_DIR/mode" && ok "background mode is recorded" || bad "background mode is recorded"
+"$CU" beat; sleep 1
+grep -q '^foreground' "$CU_ALERT_STATE_DIR/mode" && banner | grep -q "不要动鼠标" && ok "a real computer-use beat replaces the amber frame" || bad "a real computer-use beat replaces the amber frame"
+"$CU" stop
+hookj 'orca computer click --app CapCut'; sleep 1
+out=$(CU_ALERT_SAY_END="x" "$CU" lang)
+"$CU" stop; [ ! -f "$CU_ALERT_STATE_DIR/mode" ] && ok "stop clears the recorded mode" || bad "stop clears the recorded mode"
 
 python3 -c "import json;json.load(open('$ROOT/hooks/hooks.json'));json.load(open('$ROOT/.claude-plugin/plugin.json'));json.load(open('$ROOT/.claude-plugin/marketplace.json'))" && ok "JSON manifests parse" || bad "JSON manifests parse"
 

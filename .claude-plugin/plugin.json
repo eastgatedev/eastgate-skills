@@ -1,7 +1,7 @@
 {
   "name": "eastgate",
-  "version": "0.1.0",
-  "description": "Eastgate's skills for Claude Code: small, tested tools from a working developer-creator's daily setup. A macOS alert while Claude drives your screen with computer use, verified research with an optional independent Codex pass, a second reading of your skills after every change to catch conflicting or stale instructions, and an opt-in English coach that corrects your English as you work and can read words aloud.",
+  "version": "0.2.0",
+  "description": "Eastgate's skills for Claude Code: small, tested tools from a working developer-creator's daily setup. A macOS alert while Claude drives your screen with computer use (amber when it works in an app in the background through Orca), verified research with an optional independent Codex pass, a second reading of your skills after every change to catch conflicting or stale instructions, and an opt-in English coach that corrects your English as you work and can read words aloud.",
   "author": {
     "name": "eastgatedev",
     "url": "https://github.com/eastgatedev"

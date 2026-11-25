@@ -1,6 +1,6 @@
 ---
 name: computer-use-alert
-description: macOS only. Shows the person at the Mac that Claude is driving the screen with computer use — a click-through red frame and banner on every monitor, a chime and a spoken line at start and end. The plugin's hooks do this automatically; use this skill when you are about to use computer use for a longer or multi-step job (announce it first), when the user asks to test, mute, change the voice/text/colour, or turn off the alert, when the frame is stuck on screen, or when computer use fails with "CU display unavailable", clicks that "would land on" an app you can't see, or a lock held by another session.
+description: macOS only. Shows the person at the Mac that Claude is driving the screen with computer use — a click-through red frame and banner on every monitor, a chime and a spoken line at start and end — and, with an amber frame naming the app, a chime and a spoken line, when Claude drives an app in the background through Orca's `orca computer`. The plugin's hooks do this automatically; use this skill when you are about to use computer use for a longer or multi-step job (announce it first), when the user asks to test, mute, change the voice/text/colour, or turn off the alert, when the frame is stuck on screen, or when computer use fails with "CU display unavailable", clicks that "would land on" an app you can't see, or a lock held by another session.
 ---
 
 # Computer-use alert (macOS)
@@ -18,8 +18,13 @@ The plugin's hooks call `scripts/cu-alert` (in this skill's folder):
   the idle timer, silently.
 - **When your turn ends** (`Stop`) and when the session ends: `stop` — frame gone, end chime,
   "Claude is done with the computer". It does nothing if no alert was showing.
+- **Orca's background computer use** (`orca computer click|type-text|launch-app|…`, run through
+  Bash): an amber frame, a chime and its own spoken lines, and a different banner, 「Claude is working in <app> in the background — please
+  leave it open」, naming the app. Orca doesn't take the pointer, but the person can still close or
+  change that app mid-job, which is what the alert prevents. Read-only commands (`get-app-state`,
+  `list-apps`, `wait`) stay silent. Still say in chat what you are about to open before you start.
 - **Safety net:** the frame removes itself after `CU_ALERT_IDLE` seconds (default 180) with
-  no computer-use call, so a crashed session never leaves it on screen.
+  no computer-use or acting `orca computer` call, so a crashed session never leaves it on screen.
 
 The frame ignores the mouse and never takes focus, so your clicks and the user's pass
 through it. It is hidden from computer-use screenshots, so it never confuses what you see.

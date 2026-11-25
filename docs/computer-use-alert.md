@@ -10,10 +10,13 @@ when you are looking away from the screen.
 
 - **Automatic.** Starts on Claude's first computer-use action, clears when Claude's turn
   ends. No commands to remember.
+- **Orca's background control too.** When Claude drives an app through Orca's `orca computer` (in the
+  background, without your pointer), the frame turns amber and names the app, with a chime and its own spoken line: Claude is working in it,
+  so leave it open. Commands that only read the app stay silent.
 - **Doesn't get in the way.** The overlay is click-through and never takes focus, so Claude's
   clicks (and yours) pass straight through. It is also hidden from Claude's screenshots.
 - **Every screen.** One frame per monitor, redrawn when you plug a monitor in or out.
-- **Can't get stuck.** It removes itself after 3 minutes without a computer-use action.
+- **Can't get stuck.** It removes itself after 3 minutes without a computer-use or Orca action.
 - **Your language.** Follows your Mac's language, with a matching voice. Built in: English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch, Português, Italiano, Bahasa Melayu, Bahasa Indonesia; anything else falls back to English. Every line and the voice can also be set by hand.
 
 macOS only. On other systems it does nothing.
@@ -41,9 +44,10 @@ You should see a red frame on every screen for 5 seconds and hear two chimes and
 | When | Hook | What happens |
 |---|---|---|
 | Before each computer-use tool call (`mcp__computer-use__*`) | `PreToolUse` | first call: frame + chime + start line; later calls: refresh the idle timer, silently |
+| Before each Bash call | `PreToolUse` (`cu-alert hook-bash`) | only for an acting `orca computer` command: amber frame naming the app + chime + its own spoken line; anything else returns at once |
 | Claude's turn ends | `Stop` | frame removed, end chime + end line (only if it was showing) |
 | Session ends | `SessionEnd` | same as above |
-| No computer-use call for `CU_ALERT_IDLE` seconds | (overlay itself) | frame removes itself |
+| No computer-use or acting `orca computer` call for `CU_ALERT_IDLE` seconds | (overlay itself) | frame removes itself |
 
 The overlay is an `NSPanel` per screen with `ignoresMouseEvents`, a non-activating style and
 screen-saver level. Sounds and voice run detached, so a hook never slows Claude down.
@@ -60,7 +64,7 @@ language yourself, set `CU_ALERT_LANG`; to check what will be used:
 skills/macos/computer-use-alert/scripts/cu-alert lang
 ```
 
-Missing your language? Add three lines to `strings_for` and a voice to `voice_for` in
+Missing your language? Add three lines to `strings_for`, three to `strings_bg_for` (Orca's background mode) and a voice to `voice_for` in
 `scripts/cu-alert`, and send a pull request.
 
 ## Settings
@@ -78,7 +82,8 @@ before starting Claude Code.
 | `CU_ALERT_SOUND_START` | `/System/Library/Sounds/Glass.aiff` | chime at start |
 | `CU_ALERT_SOUND_END` | `/System/Library/Sounds/Hero.aiff` | chime at the end |
 | `CU_ALERT_COLOR` | `#FF3B30` | frame and banner colour |
-| `CU_ALERT_IDLE` | `180` | seconds without a computer-use call before the frame clears itself |
+| `CU_ALERT_COLOR_BG` | `#FF9500` | frame colour for Orca's background mode |
+| `CU_ALERT_IDLE` | `180` | seconds without a computer-use or acting `orca computer` call before the frame clears itself |
 | `CU_ALERT_MUTE` | `0` | `1` = no sound and no voice |
 | `CU_ALERT_DISABLE` | `0` | `1` = this skill does nothing |
 
