@@ -43,7 +43,12 @@ LINK = re.compile(r'\]\(([^)\s]+)\)')
 WORD_PATH = re.compile(r'[\w.\-/~]+')
 DATE_NOTE = re.compile(
     r'20\d\d-\d\d-\d\d.{0,40}(changed|replaced|superseded|removed|改|作废|推翻|取代|拿掉)', re.I)
-OLD_HEADING = re.compile(r'^#{2,6} .*(\bhistory\b|\bold\b|旧版|原文|全文|作废|superseded)', re.I)
+# "old" counts only as a heading's first word or before a word for a copy ("## Old rules",
+# "## The old version"), not in "## Level 2: old vs new". One space after the hashes, so " *" and
+# ".*" never compete for the same spaces (that backtracking is quadratic on a long line).
+OLD_HEADING = re.compile(
+    r'^#{2,6} (?: *old\b|.*(\bhistory\b|\bold (rules?|versions?|cop(y|ies)|text|wording)\b'
+    r'|旧版|原文|全文|作废|superseded))', re.I)
 
 
 def repo_root(start):

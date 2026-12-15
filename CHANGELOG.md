@@ -6,6 +6,26 @@ All notable changes to this collection. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
+### Changed
+
+- `skill-review`: step 5 sizes the behaviour test by the change. Text-only fixes get none (as
+  before). A behaviour change in one skill gets old vs new on the same prompts plus one
+  negative-control prompt (ordinary work the change must not touch). A large prune or rule rewrite
+  gets a full ablation: the decision rule written down before any run, 2–3 replicates per arm,
+  scripted checks first, then a blind judge from another vendor with the A/B order swapped, and a
+  transcript check of which files each run really opened. Details in the new
+  `references/behaviour-test.md`; the path without skill-creator still works, and the runs read
+  neutral copies of each version. Ideas adapted from the eval playbook and the `no-prose` skill in
+  poteto's pstack (MIT).
+
+### Fixed
+
+- `skill-review`: `skill_map.py` no longer counts a heading that merely contains "old" (such as
+  "old vs new") as an old copy; "old" counts as a heading's first word or before rules, version,
+  copy, text or wording.
+
 ## [0.2.0] - 2026-11-25
 
 ### Added
@@ -89,5 +109,6 @@ All notable changes to this collection. The format follows
   convention) says. `codex_pass.py` checks Codex, reads the free quota, runs and reports on the
   pass. The read-only sandbox blocks writes, not reads: see the skill's Privacy notes.
 
-[Unreleased]: https://github.com/eastgatedev/eastgate-skills/compare/eastgate--v0.2.0...HEAD
+[Unreleased]: https://github.com/eastgatedev/eastgate-skills/compare/eastgate--v0.3.0...HEAD
+[0.3.0]: https://github.com/eastgatedev/eastgate-skills/compare/eastgate--v0.2.0...eastgate--v0.3.0
 [0.2.0]: https://github.com/eastgatedev/eastgate-skills/releases/tag/eastgate--v0.2.0

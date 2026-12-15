@@ -1,6 +1,6 @@
 ---
 name: skill-review
-description: Review a Claude Code skill after any change: a fresh read-only agent checks it, the rule files it leans on and the files elsewhere that mention it, for conflicting instructions, stale rules not marked as replaced, broken pointers, scripts that disagree with the text, an over-long description, and wasted effort (one rule kept in many places, references that are mostly history). You then check every finding and fix only the real ones; behaviour tests are left to skill-creator. Use it after ANY change to a skill, before reporting the change as done, without being asked; and whenever the user says "review the skill", "check for conflicts", "do the skill and the rules disagree", "is this skill still consistent", "make the skill more efficient", 检查 skill, 有没有冲突, 打架, or names a skill and asks whether it still holds together. Also use it when two instructions seem to pull against each other mid-task.
+description: Review a Claude Code skill after any change: a fresh read-only agent checks it, the rule files it leans on and the files elsewhere that mention it, for conflicting instructions, stale rules not marked as replaced, broken pointers, scripts that disagree with the text, an over-long description, and wasted effort (one rule kept in many places, references that are mostly history). You then check every finding, fix only the real ones, and size any behaviour test by the change, run through skill-creator when installed. Use it after ANY change to a skill, before reporting the change as done, without being asked; and whenever the user says "review the skill", "check for conflicts", "do the skill and the rules disagree", "is this skill still consistent", "make the skill more efficient", 检查 skill, 有没有冲突, 打架, or names a skill and asks whether it still holds together. Also use it when two instructions seem to pull against each other mid-task.
 ---
 
 # Skill review
@@ -22,8 +22,9 @@ instead of it. The two catch different failures:
   version with the old one, and grades the outputs. Reading can't tell you whether a changed step
   still produces good work.
 
-So when skill-creator is installed, the fixes below go through it and its old-vs-new comparison is
-the behaviour test; don't rebuild that loop here. Step 5 has a lighter fallback for when it isn't.
+So when skill-creator is installed, the fixes below go through it and its old-vs-new comparison
+runs the behaviour test; don't rebuild that loop here. Step 5 sizes the test by the change and has
+a lighter path for when skill-creator isn't installed.
 
 ## 0. Read the project's settings
 
@@ -31,8 +32,8 @@ Look for a `## Skill review` section in the project's `AGENTS.md` (or `CLAUDE.md
 - where the project's skills live;
 - rule files skills lean on that a reviewer should also read (style guides, product or domain profiles, team conventions);
 - how a skill may be changed (for example "edit skills only through the skill-creator skill");
-- whether to run skill-creator's behaviour test after fixes (default: only when a fix changes
-  behaviour, see step 5);
+- the behaviour test after fixes (default: sized by the change, see step 5; or always at least
+  an old-vs-new run, or never);
 - whether to run automatically after every skill change (default: yes);
 - the report language.
 
@@ -116,17 +117,23 @@ Never fix a finding you haven't opened.
 
 ## 5. Test the behaviour when a fix changed it
 
-Sort the fixes you made:
-- **Text only:** a pointer fixed, history moved, a duplicate replaced by a pointer, a stale line
-  marked. The skill does the same thing as before. Running its scripts (step 4) is enough.
-- **Behaviour:** a step, an order, a threshold, a required wording, a script's check. Someone
-  running the skill would now do something different.
+Size the test by the change; the table and the steps for each level are in
+`references/behaviour-test.md`:
+- **Text only** (one pointer, one duplicate, one stale line): no behaviour test; the scripts
+  from step 4 are enough.
+- **Behaviour change** in one or a few skills: old vs new on the same prompts, plus one
+  negative-control prompt.
+- **Large prune or rule rewrite**, including duplicates or history removed across several files:
+  a full ablation. Ask before starting; it is many runs, and its judge sends outputs to another
+  vendor.
 
-For behaviour fixes, use skill-creator's comparison: 2–3 realistic prompts that hit the changed
-rules, the snapshot as the baseline, the new version against it, and the results shown to the user
-in its viewer. Keep it small; the point is to see that the changed rule lands and nothing near it
-broke, not to benchmark the whole skill. Report (step 6) once the viewer is open; the user's
-comments in it come back through skill-creator's own loop.
+`diff -ru <snapshot> <skill>` shows how much moved, if the level isn't obvious. The runs read
+neutral copies of each version, never the snapshot's own path (see the reference).
+
+With skill-creator, its comparison runs the old-vs-new runs (the control is one more prompt in
+it, results in its viewer); the reference says what you add on top. Report (step 6) once you have
+read the outputs, and at level 3 applied the decision rule; the user's comments in the viewer
+come back through skill-creator's own loop.
 
 **Keep test runs harmless.** Each run gets: "read `<path>/SKILL.md` and follow it; write outputs only
 to `<scratch>/<run>/`; no commits, posts, uploads or edits outside that folder." A skill that only
@@ -134,9 +141,9 @@ makes sense against real external systems gets a dry-run prompt instead.
 
 **Without skill-creator**, nothing breaks; you do a lighter version:
 - make the fixes directly, following the project's usual process;
-- for behaviour fixes, give one prompt per changed rule (or one prompt that hits all of them) to
-  two fresh subagents, one told to follow the snapshot's `SKILL.md` and one the new version's, with
-  the same harmless-run limits as above, and compare the two outputs yourself, side by side;
+- run each test prompt in fresh subagents, one per version (neutral copies), with the
+  harmless-run prompt above, and compare the outputs yourself, side by side; a large prune still
+  follows the reference's ablation steps;
 - say once in the report that installing the `skill-creator` plugin adds the full old-vs-new test
   with a viewer, and don't repeat it on later runs in the same session.
 
@@ -146,14 +153,15 @@ Short, in the user's language:
 - how many findings, how many were real, what you fixed and where;
 - what you left alone and why, one line each;
 - any decision that belongs to the user;
-- what you tested: scripts on real input and on a broken copy, and the behaviour test (or why
-  none was needed).
+- what you tested: scripts on real input and on a broken copy, and the behaviour test at the
+  level you chose, with the reference's report items (or why none was needed).
 
 Don't paste the reviewer's full report.
 
 ## What it doesn't do
 
 - It doesn't review what a skill produces (an article, a script, code). Only the skill itself.
-- It doesn't test behaviour itself. That is skill-creator's job (step 5).
+- It doesn't rebuild skill-creator's test loop; step 5 only decides how big the test is and adds
+  the controls (a negative-control prompt, replicates, a blind judge) that loop doesn't have.
 - It doesn't commit.
 - It runs once per change; its own fixes don't trigger another review. The user can always ask again.

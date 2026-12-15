@@ -38,5 +38,11 @@ echo "$OUT" | j 'd["description_chars"]<=1024 and not d["description_late_phrase
 echo "$OUT" | j 'any("docs/route.md" in h for h in d["incoming"]) and not any("sample-skill/" in h.split(":")[0] for h in d["incoming"])' | grep -q True && ok "lists incoming references outside the skill" || bad "lists incoming references outside the skill"
 G="$(python3 "$S" "$FX/sample-skill" --root "$FX" --grep "first insert comes at" --json)"
 echo "$G" | j 'd["grep"]["first insert comes at"]["total"]>=2' | grep -q True && ok "--grep lists the phrase in the skill and outside it" || bad "--grep lists the phrase in the skill and outside it"
+echo "$OUT" | j '[f for f in d["files"] if f["file"]=="references/compare.md"][0]["history_lines"]==4' | grep -q True && ok "an 'old vs new' heading is not history; '## The old version' is" || bad "old-vs-new heading counted as history"
+T="$(mktemp -d)"; mkdir -p "$T/s/references"
+printf -- '---\nname: s\ndescription: d\n---\n' > "$T/s/SKILL.md"
+python3 -c "print('## ' + ' '*60000 + 'x')" > "$T/s/references/long.md"
+start=$(date +%s); python3 "$S" "$T/s" --root "$T" --json >/dev/null; secs=$(( $(date +%s) - start )); rm -rf "$T"
+[ "$secs" -le 2 ] && ok "a heading with 60k spaces maps in under 2 s" || bad "a heading with 60k spaces took ${secs}s"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

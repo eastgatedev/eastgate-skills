@@ -25,12 +25,17 @@ one, shows the results in a viewer). They catch different problems, so skill-rev
 skill-creator instead of rebuilding it:
 
 - the fixes are made through skill-creator, with a snapshot of the skill taken first;
-- when a fix changes what the skill does (a step, a threshold, a script check), skill-creator's
-  old-vs-new comparison runs on 2–3 prompts that hit the change. Text-only fixes skip it.
+- the behaviour test is sized by the change. Text-only fixes skip it. A behaviour change in one
+  skill gets skill-creator's old-vs-new comparison on 1–3 prompts that hit the change, plus one
+  negative-control prompt (ordinary work the change must not touch). A large prune or rule rewrite
+  gets a full ablation: the decision rule written down before any run, 2–3 runs per arm (an arm per bundled cut),
+  scripted checks first, then a blind judge from another vendor with the order swapped, and a check
+  of which files each run really opened. Claude asks before that one, since it is many runs and the judge sends outputs to another vendor. The
+  experiment ideas are adapted from poteto's pstack (MIT).
 
 **Without skill-creator installed** nothing breaks. Claude makes the fixes directly and, for a
-behaviour fix, runs one prompt against the old and the new version in two fresh agents and compares
-them itself. It mentions once that installing skill-creator adds the full test. Recommended:
+behaviour fix, runs the same prompts (control included) against the old and the new version in fresh
+agents and compares them itself; a large prune still gets the full ablation. It mentions once that installing skill-creator adds the full test. Recommended:
 `/plugin install skill-creator@claude-plugins-official`.
 
 ## Install
@@ -56,21 +61,22 @@ Use the skill-review skill after every skill change, before reporting it done.
 - **Skills live in:** `skills/`.
 - **Rule files skills lean on:** `profiles/*.md`, `docs/style-guide.md`.
 - **How to change a skill:** only through the skill-creator skill, one invocation per skill.
-- **Behaviour test after fixes:** only when a fix changes behaviour (default) / always / never.
+- **Behaviour test after fixes:** sized by the change (default) / always at least old vs new / never.
 - **Report language:** English.
 ```
 
 ## What the map script does
 
-`scripts/skill_map.py <skill-folder> [--root <repo-root>] [--json]` lists the skill's files with sizes, every path the skill
+`scripts/skill_map.py <skill-folder> [--root <repo-root>] [--also <repo> ...] [--grep "<phrase>" ...] [--json]` lists the skill's files with sizes, every path the skill
 points to (in backticks, links and code blocks) and whether it exists, and a rough share of each reference that is history (struck-
 through lines, dated change notes, sections marked as old copies). The reviewer gets this map
 so it doesn't spend time finding missing files. The history share is a heuristic: it shows where
-history piles up, not an exact figure.
+history piles up, not an exact figure. It also reports the description's length, files outside the
+skill that name it, and with `--grep` every line that holds a phrase from the change.
 
 ## Limits
 
 - It reviews the skill, not what the skill produces.
-- It doesn't test behaviour itself; skill-creator does (above).
+- It doesn't rebuild skill-creator's test loop; it sizes the test and adds the controls (above).
 - It never commits, and it asks you before a large reshuffle (moving history out of several files)
   or when two rules both trace back to a decision you made.
